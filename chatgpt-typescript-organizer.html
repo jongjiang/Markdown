@@ -106,11 +106,32 @@
     .editor-meta { display: flex; align-items: center; gap: 7px; color: var(--muted); font-size: 11px; white-space: nowrap; }
     .dot { width: 7px; height: 7px; border-radius: 50%; background: #19a66a; }
     .editor-area { position: relative; flex: 1; min-height: 0; background: #fbfcff; }
+    #highlightPre {
+      position: absolute; inset: 0 auto 0 0; min-width: 100%; width: max-content; height: 100%;
+      margin: 0; padding: 20px 22px 32px; overflow: hidden; pointer-events: none;
+      background: #fbfcff; color: #202b42; tab-size: 2;
+      font: 12.5px/1.72 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      white-space: pre; overflow-wrap: normal; scrollbar-width: none;
+    }
+    #highlightCode { display: block; min-width: 100%; font: inherit; tab-size: 2; }
     #source {
-      display: block; width: 100%; height: 100%; resize: none; border: 0; outline: 0; padding: 20px 22px 32px;
-      background: #fbfcff; color: #202b42; tab-size: 2; font: 12.5px/1.72 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      position: absolute; inset: 0; z-index: 2; display: block; width: 100%; height: 100%; resize: none;
+      border: 0; outline: 0; padding: 20px 22px 32px; background: transparent; color: #202b42;
+      caret-color: #202b42; tab-size: 2; font: 12.5px/1.72 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
       white-space: pre; overflow: auto; overflow-wrap: normal; scrollbar-gutter: stable;
     }
+    .editor-area.highlight-ready #source { color: transparent; -webkit-text-fill-color: transparent; }
+    .editor-area.highlight-ready #source::selection { background: rgba(73, 105, 216, .25); }
+    /* Prism token palette: readable on the editor's light background. */
+    .token.comment, .token.prolog, .token.doctype, .token.cdata { color: #8792a6; font-style: italic; }
+    .token.punctuation { color: #68738a; }
+    .token.property, .token.tag, .token.constant, .token.symbol, .token.deleted { color: #b5473d; }
+    .token.boolean, .token.number { color: #a45a13; }
+    .token.selector, .token.attr-name, .token.string, .token.char, .token.builtin, .token.inserted, .token.template-string { color: #16805d; }
+    .token.operator, .token.entity, .token.url { color: #59677f; }
+    .token.atrule, .token.attr-value, .token.keyword { color: #7652bd; font-weight: 650; }
+    .token.function, .token.class-name { color: #2468b4; }
+    .token.regex, .token.important, .token.variable { color: #c05a36; }
     .editor-foot { min-height: 38px; padding: 8px 14px; display: flex; align-items: center; justify-content: space-between; gap: 10px; border-top: 1px solid var(--line); color: var(--muted); font-size: 10px; }
     .foot-left { display: flex; flex-wrap: wrap; gap: 12px; }
     .status-text { color: var(--muted); }
@@ -137,7 +158,7 @@
       .top-actions .btn { flex: 1 1 auto; }
       .editor-head { align-items: flex-start; flex-direction: column; }
       .editor-meta { white-space: normal; }
-      #source { padding: 14px; font-size: 11.5px; }
+      #source, #highlightPre { padding: 14px; font-size: 11.5px; }
     }
   </style>
 </head>
@@ -200,7 +221,8 @@
           </div>
           <div class="editor-meta"><span class="dot" id="libDot"></span><span id="libStatus">正在載入分析與格式化工具…</span></div>
         </div>
-        <div class="editor-area">
+        <div class="editor-area" id="editorArea">
+          <pre id="highlightPre" aria-hidden="true"><code id="highlightCode" class="language-typescript"></code></pre>
           <textarea id="source" spellcheck="false" wrap="off" aria-label="TypeScript 原始碼" autocapitalize="off" autocomplete="off"></textarea>
         </div>
         <div class="editor-foot">
@@ -229,6 +251,9 @@
   <script defer src="https://unpkg.com/prettier@3.4.2/standalone.js"></script>
   <script defer src="https://unpkg.com/prettier@3.4.2/plugins/typescript.js"></script>
   <script defer src="https://unpkg.com/prettier@3.4.2/plugins/estree.js"></script>
+  <!-- Prism TypeScript grammar is used only for display; it never modifies the source text. -->
+  <script defer src="https://cdn.jsdelivr.net/npm/prismjs@1.29.0/prism.min.js"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/prismjs@1.29.0/components/prism-typescript.min.js"></script>
   <script>
     window.addEventListener('DOMContentLoaded', () => {
       const $ = (id) => document.getElementById(id);
@@ -238,6 +263,9 @@
       const countEl = $('functionCount');
       const matchEl = $('matchCount');
       const searchEl = $('search');
+      const highlightPre = $('highlightPre');
+      const highlightCode = $('highlightCode');
+      const editorArea = $('editorArea');
       let parsedTree = [];
       let allFunctions = [];
       let currentFileName = '未命名.ts';
@@ -258,6 +286,20 @@
         $('lineInfo').textContent = `${lines.toLocaleString()} 行`;
         $('charInfo').textContent = `${text.length.toLocaleString()} 字元`;
         $('fileInfo').textContent = currentFileName;
+        renderHighlight();
+      }
+
+      // 對顯示層做語法著色。原始碼仍由 textarea 保存，因此複製、下載、AST 分析完全不受影響。
+      function renderHighlight() {
+        if (window.Prism && window.Prism.languages && window.Prism.languages.typescript) {
+          highlightCode.innerHTML = window.Prism.highlight(sourceEl.value, window.Prism.languages.typescript, 'typescript');
+          editorArea.classList.add('highlight-ready');
+        } else {
+          highlightCode.textContent = sourceEl.value;
+          editorArea.classList.remove('highlight-ready');
+        }
+        highlightPre.scrollTop = sourceEl.scrollTop;
+        highlightPre.scrollLeft = sourceEl.scrollLeft;
       }
 
       function safeText(value) {
@@ -713,6 +755,10 @@
         updateEditorInfo();
         $('statusText').textContent = '程式碼已修改，按「重新分析」更新函式清單。';
       });
+      sourceEl.addEventListener('scroll', () => {
+        highlightPre.scrollTop = sourceEl.scrollTop;
+        highlightPre.scrollLeft = sourceEl.scrollLeft;
+      }, { passive: true });
       $('closeDiagnostics').addEventListener('click', () => $('diagnosticModal').classList.remove('show'));
       $('diagnosticModal').addEventListener('click', (event) => {
         if (event.target === $('diagnosticModal')) $('diagnosticModal').classList.remove('show');
@@ -721,9 +767,12 @@
       function updateLibraryStatus() {
         const hasTs = !!window.ts;
         const hasPrettier = !!window.prettier && !!window.prettierPlugins?.typescript && !!window.prettierPlugins?.estree;
+        const hasHighlighter = !!window.Prism?.languages?.typescript;
+        renderHighlight();
         $('libDot').style.background = hasTs && hasPrettier ? '#19a66a' : '#d69222';
-        $('libStatus').textContent = hasTs && hasPrettier ? '分析器與格式化工具已就緒' :
-          hasTs ? '分析器已就緒 · 格式化工具未載入' : '外部工具載入失敗或網路受限';
+        $('libStatus').textContent = hasTs && hasPrettier
+          ? `分析器與格式化工具已就緒${hasHighlighter ? ' · 語法著色已啟用' : ' · 語法著色未載入'}`
+          : hasTs ? '分析器已就緒 · 格式化工具未載入' : '外部工具載入失敗或網路受限';
         $('format').disabled = !hasPrettier;
       }
 
