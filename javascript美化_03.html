@@ -1,0 +1,2099 @@
+<!DOCTYPE html>
+<html lang="zh-Hant" class="dark">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>JS 程式碼整理、美化與層級函式樹狀檢視器</title>
+    
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    
+    <!-- Google Fonts: Inter & JetBrains Mono -->
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:ital,wght@0,400;0,500;0,600;1,400&display=swap" rel="stylesheet">
+    
+    <!-- 主解析引擎 1: Acorn 8.14.0 (高速精準解析 ES2025+ 語法樹) -->
+    <script src="https://cdn.jsdelivr.net/npm/acorn@8.14.0/dist/acorn.min.js"></script>
+    
+    <!-- 備援解析引擎 2: Babel Standalone (支援 Private Fields #fn、Decorators、JSX、TS 語法) -->
+    <script src="https://unpkg.com/@babel/standalone@7.26.4/babel.min.js"></script>
+    
+    <!-- JS-Beautify (業界標準 JS 程式碼排版美化工具) -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/js-beautify/1.15.1/beautify.min.js"></script>
+
+    <!-- Prism.js 語法高亮 -->
+    <link href="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/themes/prism-tomorrow.min.css" rel="stylesheet" />
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/prism.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/components/prism-javascript.min.js"></script>
+
+    <script>
+        tailwind.config = {
+            darkMode: 'class',
+            theme: {
+                extend: {
+                    fontFamily: {
+                        sans: ['Inter', 'system-ui', 'sans-serif'],
+                        mono: ['JetBrains Mono', 'Menlo', 'Monaco', 'Consolas', 'monospace'],
+                    },
+                    colors: {
+                        vscode: {
+                            bg: '#1e1e1e',
+                            sidebar: '#252526',
+                            header: '#2d2d2d',
+                            border: '#3c3c3c',
+                            hover: '#2a2d2e',
+                            active: '#37373d',
+                            accent: '#007acc',
+                            text: '#cccccc',
+                            muted: '#858585'
+                        }
+                    }
+                }
+            }
+        }
+    </script>
+
+    <style>
+        /* 全域與滾動條美學設計 - 確保長清單捲動清晰可見 */
+        html, body {
+            height: 100%;
+            margin: 0;
+            padding: 0;
+            background-color: #1e1e1e;
+            color: #cccccc;
+            overflow: hidden; /* 鎖定外層視窗，交由內部 Flexbox 獨立捲動 */
+        }
+
+        /* 自訂細緻捲軸，讓側欄與編輯器超出高度時有極佳的捲動體驗 */
+        ::-webkit-scrollbar {
+            width: 10px;
+            height: 10px;
+        }
+        ::-webkit-scrollbar-track {
+            background: rgba(30, 30, 30, 0.6);
+        }
+        ::-webkit-scrollbar-thumb {
+            background: #424242;
+            border-radius: 5px;
+            border: 2px solid transparent;
+            background-clip: content-box;
+        }
+        ::-webkit-scrollbar-thumb:hover {
+            background: #5a5a5a;
+            border: 2px solid transparent;
+            background-clip: content-box;
+        }
+
+        /* 樹狀結構連接線與層級縮排 */
+        .tree-node-wrapper {
+            position: relative;
+        }
+        .tree-children {
+            margin-left: 16px;
+            padding-left: 10px;
+            border-left: 1px dashed rgba(148, 163, 184, 0.35);
+            position: relative;
+        }
+        .tree-children:hover {
+            border-left-color: rgba(56, 189, 248, 0.55);
+        }
+        .tree-branch-item {
+            position: relative;
+        }
+        .tree-branch-item::before {
+            content: '';
+            position: absolute;
+            left: -10px;
+            top: 15px;
+            width: 9px;
+            height: 1px;
+            background-color: rgba(148, 163, 184, 0.35);
+            pointer-events: none;
+        }
+        .tree-branch-item:last-child::after {
+            content: '';
+            position: absolute;
+            left: -11px;
+            top: 16px;
+            bottom: 0;
+            width: 3px;
+            background-color: #252526;
+            pointer-events: none;
+        }
+
+        /* 雙模式程式碼檢視與編輯器對齊設定 */
+        .code-font {
+            font-family: 'JetBrains Mono', monospace;
+            font-size: 13.5px;
+            line-height: 22px;
+            tab-size: 4;
+        }
+
+        /* 強制側欄 Flexbox 高度與獨立捲動，確保長清單超出視窗高度時 100% 可捲動到底 */
+        #sidebarPanel {
+            display: flex;
+            flex-direction: column;
+            height: 100%;
+            min-height: 0;
+            overflow: hidden;
+        }
+        #treeScrollContainer {
+            flex: 1 1 auto;
+            min-height: 0;
+            overflow-y: scroll;
+            overflow-x: auto;
+            padding-bottom: 64px;
+        }
+
+        /* 側欄可拖動分隔線樣式 */
+        #sidebarResizer {
+            width: 5px;
+            cursor: col-resize;
+            background-color: transparent;
+            transition: background-color 0.15s ease;
+            position: relative;
+            z-index: 20;
+            flex-shrink: 0;
+        }
+        #sidebarResizer::after {
+            content: '';
+            position: absolute;
+            top: 0;
+            bottom: 0;
+            left: 2px;
+            width: 1px;
+            background-color: #3c3c3c;
+            transition: background-color 0.15s ease, width 0.15s ease, left 0.15s ease;
+        }
+        #sidebarResizer:hover::after,
+        #sidebarResizer.resizing::after {
+            background-color: #007acc;
+            width: 3px;
+            left: 1px;
+        }
+        body.is-resizing {
+            cursor: col-resize !important;
+            user-select: none !important;
+        }
+        body.is-resizing * {
+            cursor: col-resize !important;
+        }
+
+        /* 高亮跳轉行閃爍動畫 */
+        @keyframes highlightPulse {
+            0% { background-color: rgba(56, 189, 248, 0.42); }
+            50% { background-color: rgba(56, 189, 248, 0.25); }
+            100% { background-color: rgba(56, 189, 248, 0.14); }
+        }
+        .line-highlighted {
+            background-color: rgba(56, 189, 248, 0.16);
+            border-left: 3px solid #38bdf8;
+            animation: highlightPulse 1.2s ease-out;
+        }
+
+        /* 覆寫 Prism 預設背景以融入 VS Code Dark+ 主題 */
+        pre[class*="language-"], code[class*="language-"] {
+            background: transparent !important;
+            text-shadow: none !important;
+            margin: 0 !important;
+            padding: 0 !important;
+            font-family: 'JetBrains Mono', monospace !important;
+            font-size: 13.5px !important;
+            line-height: 22px !important;
+        }
+    </style>
+</head>
+<body class="flex flex-col h-screen w-screen overflow-hidden select-none">
+
+    <!-- 頂部主導航與操作工具列 -->
+    <header class="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 bg-vscode-header border-b border-vscode-border shrink-0 z-20">
+        <!-- 左側品牌標題與行動端側欄切換 -->
+        <div class="flex items-center gap-3">
+            <button id="toggleSidebarBtn" class="lg:hidden p-2 rounded-lg bg-vscode-active hover:bg-neutral-600 text-gray-200 transition" title="切換函式樹狀側欄">
+                <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 6h16M4 12h16M4 18h7"/>
+                </svg>
+            </button>
+            <div class="flex items-center gap-2.5">
+                <div class="w-8 h-8 rounded-lg bg-gradient-to-br from-amber-400 to-yellow-600 flex items-center justify-center text-neutral-950 font-bold font-mono text-sm shadow-md">
+                    JS
+                </div>
+                <div>
+                    <h1 class="text-sm sm:text-base font-semibold text-white tracking-tight flex items-center gap-2">
+                        JS 整理美化與層級函式樹
+                        <span class="hidden sm:inline-block text-[11px] font-normal px-2 py-0.5 rounded-full bg-sky-500/15 text-sky-400 border border-sky-500/30">AST 深度解析</span>
+                    </h1>
+                </div>
+            </div>
+        </div>
+
+        <!-- 中央與右側操作按鈕群 -->
+        <div class="flex flex-wrap items-center gap-2">
+            <!-- 縮排設定 -->
+            <div class="flex items-center bg-vscode-bg border border-vscode-border rounded-lg px-2 py-1 text-xs">
+                <span class="text-vscode-muted mr-1.5 hidden sm:inline">縮排:</span>
+                <select id="indentSelect" class="bg-transparent text-gray-200 focus:outline-none cursor-pointer">
+                    <option value="2" class="bg-vscode-sidebar">2 空格</option>
+                    <option value="4" selected class="bg-vscode-sidebar">4 空格</option>
+                    <option value="tab" class="bg-vscode-sidebar">Tab 鍵</option>
+                </select>
+            </div>
+
+            <!-- 美化按鈕 -->
+            <button id="beautifyBtn" class="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 active:scale-[0.98] text-white text-xs sm:text-sm font-medium shadow-sm transition cursor-pointer">
+                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 3v4M3 5h4M6 17v4m-2-2h4m5-16l2.286 6.857L21 12l-5.714 2.143L13 21l-2.286-6.857L5 12l5.714-2.143L13 3z"/>
+                </svg>
+                <span>美化排版</span>
+            </button>
+
+            <!-- 壓縮按鈕 -->
+            <button id="minifyBtn" class="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-vscode-active hover:bg-neutral-600 active:scale-[0.98] text-gray-200 border border-vscode-border text-xs sm:text-sm font-medium transition cursor-pointer">
+                <svg class="w-4 h-4 text-amber-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 14l-7 7m0 0l-7-7m7 7V3"/>
+                </svg>
+                <span>壓縮</span>
+            </button>
+
+            <!-- 載入範例按鈕 -->
+            <button id="sampleBtn" class="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 border border-emerald-500/30 text-xs sm:text-sm font-medium transition cursor-pointer" title="載入包含 60+ 個多層巢狀函式的壓力測試範例，驗證長清單完整性">
+                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/>
+                </svg>
+                <span class="hidden md:inline">載入大型測試 (60+ 函式)</span>
+                <span class="md:hidden">範例</span>
+            </button>
+
+            <!-- 上傳檔案按鈕 -->
+            <label class="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-vscode-active hover:bg-neutral-600 text-gray-200 border border-vscode-border text-xs sm:text-sm font-medium transition cursor-pointer" title="開啟本機 .js / .mjs / .cjs / .ts / .jsx 檔案">
+                <svg class="w-4 h-4 text-sky-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12"/>
+                </svg>
+                <span class="hidden sm:inline">開啟檔案</span>
+                <input id="fileUploadInput" type="file" accept=".js,.mjs,.cjs,.ts,.tsx,.jsx,.txt" class="hidden">
+            </label>
+
+            <!-- 複製按鈕 -->
+            <button id="copyBtn" class="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-vscode-active hover:bg-neutral-600 text-gray-200 border border-vscode-border text-xs sm:text-sm font-medium transition cursor-pointer">
+                <svg class="w-4 h-4 text-gray-300" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z"/>
+                </svg>
+                <span class="hidden sm:inline">複製</span>
+            </button>
+
+            <!-- 清空按鈕 -->
+            <button id="clearBtn" class="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 border border-rose-500/30 text-xs sm:text-sm font-medium transition cursor-pointer" title="清空編輯器">
+                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/>
+                </svg>
+            </button>
+        </div>
+    </header>
+
+    <!-- 主內容區：雙欄 Split View (關鍵：flex-1 min-h-0 確保子容器高度不溢出視窗並啟用獨立捲動) -->
+    <main class="flex-1 flex min-h-0 w-full relative overflow-hidden">
+        
+        <!-- 左側邊欄：層級函式樹狀檢視器 -->
+        <aside id="sidebarPanel" class="w-80 sm:w-96 bg-vscode-sidebar border-r border-vscode-border lg:border-r-0 flex flex-col min-h-0 shrink-0 transition-transform duration-200 ease-in-out z-10 absolute lg:static inset-y-0 left-0 transform -translate-x-full lg:translate-x-0 shadow-2xl lg:shadow-none">
+            
+            <!-- 側欄頂部資訊與統計徽章 -->
+            <div class="p-3 border-b border-vscode-border bg-vscode-sidebar shrink-0 space-y-2.5">
+                <div class="flex items-center justify-between">
+                    <div class="flex items-center gap-2">
+                        <svg class="w-4 h-4 text-amber-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 6h16M4 10h16M4 14h16M4 18h16"/>
+                        </svg>
+                        <span class="text-xs font-semibold uppercase tracking-wider text-gray-200">函式層級大綱</span>
+                    </div>
+                    <!-- 完整偵測數量統計徽章 -->
+                    <span id="functionCountBadge" class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-sky-500/20 text-sky-300 border border-sky-500/30">
+                        共偵測到 0 個函式
+                    </span>
+                </div>
+
+                <!-- 搜尋過濾框與全部展開/收合控制列 -->
+                <div class="flex items-center gap-1.5">
+                    <div class="relative flex-1">
+                        <svg class="w-3.5 h-3.5 text-vscode-muted absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"/>
+                        </svg>
+                        <input id="treeSearchInput" type="text" placeholder="搜尋函式名稱、類型..." class="w-full bg-vscode-bg border border-vscode-border focus:border-sky-500 rounded-lg pl-8 pr-7 py-1.5 text-xs text-gray-200 placeholder-vscode-muted focus:outline-none transition">
+                        <button id="clearSearchBtn" class="hidden absolute right-2 top-1/2 -translate-y-1/2 text-vscode-muted hover:text-white cursor-pointer" title="清除搜尋">
+                            <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/>
+                            </svg>
+                        </button>
+                    </div>
+                    
+                    <!-- 全部展開按鈕 -->
+                    <button id="expandAllBtn" class="p-1.5 rounded-lg bg-vscode-bg hover:bg-vscode-active border border-vscode-border text-gray-300 transition cursor-pointer" title="全部展開所有層級">
+                        <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 8V4m0 0h4M4 4l5 5m11-1V4m0 0h-4m4 0l-5 5M4 16v4m0 0h4m-4 0l5-5m11 5l-5-5m5 5v-4m0 4h-4"/>
+                        </svg>
+                    </button>
+                    
+                    <!-- 全部收合按鈕 -->
+                    <button id="collapseAllBtn" class="p-1.5 rounded-lg bg-vscode-bg hover:bg-vscode-active border border-vscode-border text-gray-300 transition cursor-pointer" title="全部收合">
+                        <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 9V4.5M9 9H4.5M9 9L3.75 3.75M9 15v4.5M9 15H4.5M9 15l-5.25 5.25M15 9h4.5M15 9V4.5M15 9l5.25-5.25M15 15h4.5M15 15v4.5m0-4.5l5.25 5.25"/>
+                        </svg>
+                    </button>
+                </div>
+
+                <!-- 解析器狀態、頂層/巢狀結構與最大層級深度指示 -->
+                <div class="flex flex-wrap items-center justify-between gap-1 text-[11px] text-vscode-muted pt-0.5">
+                    <span id="parserModeBadge" class="flex items-center gap-1">
+                        <span class="w-2 h-2 rounded-full bg-emerald-400"></span>
+                        <span>AST 完整解析就緒</span>
+                    </span>
+                    <span id="maxDepthBadge" class="font-mono">層級: 0 層</span>
+                </div>
+                <div id="structureBreakdownBar" class="text-[11px] text-vscode-muted bg-vscode-bg/80 border border-vscode-border/60 rounded px-2 py-1 font-mono flex items-center justify-between">
+                    <span>頂層: 0 • 巢狀: 0</span>
+                    <span class="text-emerald-400">總計: 0</span>
+                </div>
+            </div>
+
+            <!-- 樹狀清單獨立捲動容器：關鍵 flex-1 min-h-0 overflow-y-scroll 確保超過瀏覽器高度時完整捲動且不被截斷 -->
+            <div id="treeScrollContainer" class="flex-1 min-h-0 py-2 px-2 select-none">
+                <div id="functionTreeRoot" class="space-y-1">
+                    <!-- 動態生成的嵌套樹狀節點將渲染於此 -->
+                </div>
+            </div>
+
+            <!-- 側欄底部完整性驗證狀態列 -->
+            <div id="sidebarFooter" class="px-3 py-2 bg-vscode-bg border-t border-vscode-border text-[11px] text-vscode-muted flex items-center justify-between gap-2 shrink-0">
+                <span id="listedCountInfo" class="truncate">已完整列出 0 / 0 個項目</span>
+                <div class="flex items-center gap-2 shrink-0">
+                    <button id="scrollTreeTopBtn" class="text-sky-400 hover:text-sky-300 hover:underline cursor-pointer" title="捲動至清單最頂部">
+                        頂部 ↑
+                    </button>
+                    <span class="text-vscode-border">|</span>
+                    <button id="scrollTreeBottomBtn" class="text-sky-400 hover:text-sky-300 hover:underline cursor-pointer" title="捲動至清單最底部檢查完整性">
+                        底部 ↓
+                    </button>
+                </div>
+            </div>
+        </aside>
+
+        <!-- 桌面版側欄拖動調整寬度分隔線 (雙擊可重設為預設寬度) -->
+        <div id="sidebarResizer" class="hidden lg:block" title="左右拖動調整側欄寬度（雙擊重設為預設寬度）"></div>
+
+        <!-- 行動端側欄遮罩 -->
+        <div id="sidebarBackdrop" class="hidden fixed inset-0 bg-black/60 z-0 lg:hidden"></div>
+
+        <!-- 右側主工作區：程式碼編輯與語法高亮檢視區 -->
+        <section class="flex-1 flex flex-col min-w-0 min-h-0 bg-vscode-bg">
+            
+            <!-- 編輯器子工具列：模式切換與檔案資訊 -->
+            <div class="flex flex-wrap items-center justify-between gap-2 px-4 py-2 bg-vscode-bg border-b border-vscode-border shrink-0">
+                <div class="flex items-center gap-2">
+                    <!-- 模式切換 Tabs -->
+                    <div class="inline-flex rounded-lg bg-vscode-sidebar p-0.5 border border-vscode-border">
+                        <button id="modeSplitBtn" class="px-2.5 py-1 rounded-md text-xs font-medium bg-vscode-active text-white shadow-sm transition cursor-pointer" title="檢視高亮行號與點擊跳轉（支援直接編輯）">
+                            互動檢視 & 編輯
+                        </button>
+                        <button id="modeRawBtn" class="px-2.5 py-1 rounded-md text-xs font-medium text-vscode-muted hover:text-gray-200 transition cursor-pointer" title="純文字原始碼快速貼上模式">
+                            純文字貼上模式
+                        </button>
+                    </div>
+                    <span id="currentJumpInfo" class="hidden sm:inline-block text-xs text-sky-400 font-mono truncate max-w-xs"></span>
+                </div>
+
+                <div class="flex items-center gap-3 text-xs text-vscode-muted font-mono">
+                    <span id="lineCountStat">0 行</span>
+                    <span>•</span>
+                    <span id="charCountStat">0 字元</span>
+                </div>
+            </div>
+
+            <!-- 語法錯誤提示橫幅 (當輸入不完整或有語法錯誤時顯示，並自動啟用容錯解析) -->
+            <div id="syntaxWarningBanner" class="hidden px-4 py-2 bg-amber-500/15 border-b border-amber-500/30 text-amber-300 text-xs flex items-center justify-between gap-2 shrink-0">
+                <div class="flex items-center gap-2">
+                    <svg class="w-4 h-4 shrink-0 text-amber-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"/>
+                    </svg>
+                    <span id="syntaxWarningText">偵測到語法尚未閉合，已自動切換至容錯層級解析模式。</span>
+                </div>
+                <button id="dismissWarningBtn" class="text-amber-400 hover:text-amber-200 cursor-pointer">關閉</button>
+            </div>
+
+            <!-- 編輯與檢視雙視圖容器 -->
+            <div class="flex-1 min-h-0 relative flex overflow-hidden">
+                
+                <!-- 視圖 A：互動式行號 + 語法高亮 + 點擊編輯檢視器 -->
+                <div id="interactiveViewerContainer" class="flex-1 flex min-h-0 overflow-auto relative select-text">
+                    <!-- 行號欄 (隨內容同步捲動) -->
+                    <div id="lineNumbersGutter" class="py-4 px-3 text-right font-mono text-[13.5px] leading-[22px] text-vscode-muted bg-vscode-bg border-r border-vscode-border/60 select-none shrink-0 sticky left-0 z-10">
+                        <!-- 動態行號 -->
+                    </div>
+                    
+                    <!-- 程式碼高亮渲染與行高亮層 -->
+                    <div class="flex-1 relative min-w-0">
+                        <!-- 逐行背景高亮指示層 (用於點擊左側樹狀節點時精準高亮該行) -->
+                        <div id="lineHighlightOverlay" class="absolute inset-x-0 top-4 pointer-events-none"></div>
+                        
+                        <!-- 語法高亮程式碼區塊 -->
+                        <pre id="highlightedCodePre" class="py-4 px-4 m-0 overflow-visible language-javascript"><code id="highlightedCodeBlock" class="language-javascript"></code></pre>
+                    </div>
+                </div>
+
+                <!-- 視圖 B：純文字 Textarea 編輯器 (可直接輸入或貼上大型 JS 檔案) -->
+                <div id="rawEditorContainer" class="hidden flex-1 flex min-h-0 overflow-hidden bg-vscode-bg">
+                    <textarea id="codeTextarea" spellcheck="false" placeholder="請在此貼上或輸入您的 JavaScript 程式碼...&#10;左側欄將會即時解析並以完整樹狀結構列出所有層級的 Function！" class="w-full h-full p-4 bg-vscode-bg text-gray-100 code-font resize-none focus:outline-none overflow-auto select-text leading-[22px]"></textarea>
+                </div>
+
+                <!-- 浮動快速切換編輯按鈕 (在互動檢視模式下方便直接進入文字編輯) -->
+                <button id="floatingEditToggle" class="absolute bottom-5 right-6 px-3.5 py-2 rounded-full bg-vscode-header/95 hover:bg-vscode-active text-gray-200 border border-vscode-border shadow-lg text-xs font-medium flex items-center gap-1.5 backdrop-blur-sm transition cursor-pointer z-20">
+                    <svg class="w-3.5 h-3.5 text-sky-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z"/>
+                    </svg>
+                    <span id="floatingEditText">編輯原始碼</span>
+                </button>
+            </div>
+        </section>
+    </main>
+
+    <!-- 通知 Toast 提示框 (取代 alert) -->
+    <div id="toastContainer" class="fixed bottom-5 left-1/2 -translate-x-1/2 z-50 pointer-events-none flex flex-col items-center gap-2"></div>
+
+    <script>
+        /**
+         * ============================================================================
+         * 1. 大型企業級多層巢狀壓力測試範例 (包含 62 個各類型函式與深層巢狀，驗證完整解析與長清單捲動)
+         * ============================================================================
+         */
+        const SAMPLE_JS_CODE = `// 大型企業級前端架構與資料處理管線範例 (共 62 個各類型函式：IIFE、ES2025 私有方法 #fn、Prototype、箭頭函式、非同步與深層回呼)
+const AppBootstrap = (function initializeApplication(globalConfig) {
+    const state = { initialized: false, modules: new Map(), retryCount: 0 };
+
+    function validateEnvironment(envName) {
+        function checkBrowserFeatures() {
+            const hasFetch = typeof fetch === 'function';
+            const hasPromise = typeof Promise !== 'undefined';
+            const checkStorage = () => {
+                try {
+                    return Boolean(window.localStorage);
+                } catch (e) {
+                    return false;
+                }
+            };
+            return hasFetch && hasPromise && checkStorage();
+        }
+        return envName === 'production' ? checkBrowserFeatures() : true;
+    }
+
+    async function loadRemoteManifest(endpoint) {
+        const parsePayload = async (rawResponse) => {
+            const json = await rawResponse.json();
+            return Object.entries(json).map(([key, value]) => {
+                const transformEntry = (k, v) => ({ id: k, enabled: Boolean(v) });
+                return transformEntry(key, value);
+            });
+        };
+
+        try {
+            const response = await fetch(endpoint);
+            return await parsePayload(response);
+        } catch (err) {
+            console.warn('使用離線預設設定:', err);
+            return [];
+        }
+    }
+
+    return {
+        start: async function startApp(options = {}) {
+            if (!validateEnvironment(options.env)) return false;
+            const manifest = await loadRemoteManifest(options.manifestUrl);
+            state.initialized = true;
+            return manifest;
+        },
+        getStatus() {
+            return { ...state };
+        }
+    };
+})({ version: '4.2.0' });
+
+class DataPipelineEngine {
+    #secretToken = 'internal-key';
+
+    constructor(pipelineName, concurrency = 4) {
+        this.pipelineName = pipelineName;
+        this.concurrency = concurrency;
+        this.middlewares = [];
+    }
+
+    static createDefaultEngine() {
+        return new DataPipelineEngine('CorePipeline', 8);
+    }
+
+    get activeCount() {
+        return this.middlewares.length;
+    }
+
+    set maxConcurrency(val) {
+        this.concurrency = Math.max(1, val);
+    }
+
+    #signPayload(payload) {
+        const computeHash = (str) => str.split('').reduce((acc, ch) => acc + ch.charCodeAt(0), 0);
+        return \`\${this.#secretToken}:\${computeHash(JSON.stringify(payload))}\`;
+    }
+
+    use(middlewareFn) {
+        this.middlewares.push(middlewareFn);
+        return this;
+    }
+
+    async executeBatch(records) {
+        const normalizeRecord = (record, index) => {
+            const sanitizeString = (str) => str.trim().replace(/\\s+/g, ' ');
+            return {
+                ...record,
+                seq: index + 1,
+                signature: this.#signPayload(record),
+                label: sanitizeString(record.label || 'Untitled')
+            };
+        };
+
+        const runMiddlewareChain = async (item) => {
+            let current = item;
+            for (const fn of this.middlewares) {
+                current = await fn(current);
+            }
+            return current;
+        };
+
+        const normalized = records.map((rec, idx) => normalizeRecord(rec, idx));
+        return Promise.all(normalized.map(item => runMiddlewareChain(item)));
+    }
+}
+
+// 傳統 Prototype 擴充方法偵測測試
+function LegacySocketClient(url) {
+    this.url = url;
+    this.handlers = {};
+}
+
+LegacySocketClient.prototype.connect = function connectSocket() {
+    return new Promise((resolve, reject) => {
+        setTimeout(() => {
+            if (!this.url) return reject(new Error('Missing URL'));
+            resolve(true);
+        }, 50);
+    });
+};
+
+LegacySocketClient.prototype.onMessage = function handleIncomingMessage(callback) {
+    this.handlers.message = (rawEvent) => {
+        const parsed = JSON.parse(rawEvent.data);
+        callback(parsed);
+    };
+};
+
+Object.defineProperty(LegacySocketClient.prototype, 'isReady', {
+    get: function getReadyState() {
+        return Boolean(this.url);
+    }
+});
+
+function* createTaskScheduler(tasks) {
+    function prioritizeTasks(list) {
+        return [...list].sort((a, b) => b.priority - a.priority);
+    }
+
+    const sorted = prioritizeTasks(tasks);
+    for (const task of sorted) {
+        yield async function executeSingleTask(context) {
+            const beforeHook = () => console.log('開始任務:', task.id);
+            const afterHook = (res) => console.log('完成任務:', task.id, res);
+            beforeHook();
+            const result = await task.run(context);
+            afterHook(result);
+            return result;
+        };
+    }
+}
+
+const EventBusFactory = {
+    createNamespace(ns) {
+        const listeners = new Map();
+
+        function subscribe(eventName, handler) {
+            if (!listeners.has(eventName)) {
+                listeners.set(eventName, new Set());
+            }
+            listeners.get(eventName).add(handler);
+
+            return function unsubscribe() {
+                const set = listeners.get(eventName);
+                if (set) set.delete(handler);
+            };
+        }
+
+        const emit = (eventName, payload) => {
+            const handlers = listeners.get(eventName);
+            if (!handlers) return;
+            handlers.forEach(callback => {
+                try {
+                    callback(payload);
+                } catch (error) {
+                    console.error(\`[\${ns}] 事件處理錯誤:\`, error);
+                }
+            });
+        };
+
+        return { subscribe, emit };
+    }
+};
+
+const ApiService = {
+    async fetchUsers(filters) {
+        return fetch('/api/users')
+            .then(res => res.json())
+            .then(users => users.filter(u => u.active))
+            .catch(err => {
+                console.error(err);
+                return [];
+            });
+    },
+    exportReport: (format = 'csv') => ({ rows }) => {
+        const formatCell = (val) => \`"\${String(val).replace(/"/g, '""')}"\`;
+        return rows.map(r => r.map(formatCell).join(',')).join('\\n');
+    }
+};
+
+export async function bootstrapDashboard(rootEl) {
+    const bus = EventBusFactory.createNamespace('dashboard');
+    const unsub = bus.subscribe('refresh', async (evt) => {
+        const users = await ApiService.fetchUsers(evt);
+        console.log('已更新使用者:', users.length);
+    });
+
+    rootEl.addEventListener('click', function onRootClick(event) {
+        if (event.target.matches('[data-refresh]')) {
+            bus.emit('refresh', { force: true });
+        }
+    });
+
+    return () => unsub();
+}
+
+export default function finalizeAppShutdown() {
+    console.log('應用程式安全關閉完成');
+}`;
+
+        /**
+         * ============================================================================
+         * 2. 應用程式狀態管理
+         * ============================================================================
+         */
+        const appState = {
+            code: '',
+            treeNodes: [],          // 頂層樹狀節點陣列
+            flatNodes: [],          // 攤平後的所有節點 (用於統計與驗證完整性)
+            collapsedIds: new Set(),// 記錄已收合的節點 ID
+            selectedNodeId: null,   // 目前選取跳轉的節點 ID
+            highlightedLine: null,  // 目前編輯器高亮的行號 (1-based)
+            searchQuery: '',        // 側欄搜尋關鍵字
+            editorMode: 'interactive', // 'interactive' | 'raw'
+            parserType: 'AST',      // 'AST' | 'BABEL' | 'FALLBACK'
+            parserDetail: '',
+            maxDepth: 0
+        };
+
+        /**
+         * ============================================================================
+         * 3. DOM 元素參考
+         * ============================================================================
+         */
+        const els = {
+            sidebarPanel: document.getElementById('sidebarPanel'),
+            sidebarResizer: document.getElementById('sidebarResizer'),
+            sidebarBackdrop: document.getElementById('sidebarBackdrop'),
+            toggleSidebarBtn: document.getElementById('toggleSidebarBtn'),
+            functionCountBadge: document.getElementById('functionCountBadge'),
+            treeSearchInput: document.getElementById('treeSearchInput'),
+            clearSearchBtn: document.getElementById('clearSearchBtn'),
+            expandAllBtn: document.getElementById('expandAllBtn'),
+            collapseAllBtn: document.getElementById('collapseAllBtn'),
+            parserModeBadge: document.getElementById('parserModeBadge'),
+            maxDepthBadge: document.getElementById('maxDepthBadge'),
+            structureBreakdownBar: document.getElementById('structureBreakdownBar'),
+            treeScrollContainer: document.getElementById('treeScrollContainer'),
+            functionTreeRoot: document.getElementById('functionTreeRoot'),
+            listedCountInfo: document.getElementById('listedCountInfo'),
+            scrollTreeTopBtn: document.getElementById('scrollTreeTopBtn'),
+            scrollTreeBottomBtn: document.getElementById('scrollTreeBottomBtn'),
+
+            indentSelect: document.getElementById('indentSelect'),
+            beautifyBtn: document.getElementById('beautifyBtn'),
+            minifyBtn: document.getElementById('minifyBtn'),
+            sampleBtn: document.getElementById('sampleBtn'),
+            fileUploadInput: document.getElementById('fileUploadInput'),
+            copyBtn: document.getElementById('copyBtn'),
+            clearBtn: document.getElementById('clearBtn'),
+
+            modeSplitBtn: document.getElementById('modeSplitBtn'),
+            modeRawBtn: document.getElementById('modeRawBtn'),
+            currentJumpInfo: document.getElementById('currentJumpInfo'),
+            lineCountStat: document.getElementById('lineCountStat'),
+            charCountStat: document.getElementById('charCountStat'),
+
+            syntaxWarningBanner: document.getElementById('syntaxWarningBanner'),
+            syntaxWarningText: document.getElementById('syntaxWarningText'),
+            dismissWarningBtn: document.getElementById('dismissWarningBtn'),
+
+            interactiveViewerContainer: document.getElementById('interactiveViewerContainer'),
+            lineNumbersGutter: document.getElementById('lineNumbersGutter'),
+            lineHighlightOverlay: document.getElementById('lineHighlightOverlay'),
+            highlightedCodePre: document.getElementById('highlightedCodePre'),
+            highlightedCodeBlock: document.getElementById('highlightedCodeBlock'),
+
+            rawEditorContainer: document.getElementById('rawEditorContainer'),
+            codeTextarea: document.getElementById('codeTextarea'),
+            floatingEditToggle: document.getElementById('floatingEditToggle'),
+            floatingEditText: document.getElementById('floatingEditText'),
+            toastContainer: document.getElementById('toastContainer')
+        };
+
+        /**
+         * ============================================================================
+         * 4. 通知提示框 (Toast)
+         * ============================================================================
+         */
+        function showToast(message, type = 'info') {
+            const colors = {
+                success: 'bg-emerald-600/95 border-emerald-400/50 text-white',
+                warning: 'bg-amber-600/95 border-amber-400/50 text-white',
+                error: 'bg-rose-600/95 border-rose-400/50 text-white',
+                info: 'bg-vscode-header/95 border-sky-500/40 text-gray-100'
+            };
+
+            const toast = document.createElement('div');
+            toast.className = `px-4 py-2 rounded-full border shadow-xl text-xs font-medium backdrop-blur-md transition-all duration-300 transform translate-y-2 opacity-0 ${colors[type] || colors.info}`;
+            toast.textContent = message;
+
+            els.toastContainer.appendChild(toast);
+            requestAnimationFrame(() => {
+                toast.classList.remove('translate-y-2', 'opacity-0');
+            });
+
+            setTimeout(() => {
+                toast.classList.add('opacity-0', '-translate-y-1');
+                setTimeout(() => toast.remove(), 300);
+            }, 2600);
+        }
+
+        /**
+         * ============================================================================
+         * 5. 多引擎防彈級 JavaScript 語法樹解析器 (Acorn + Babel + 詞法狀態機)
+         * ============================================================================
+         */
+        function parseJavaScriptFunctions(sourceCode) {
+            if (!sourceCode || !sourceCode.trim()) {
+                return { tree: [], flat: [], maxDepth: 0, mode: 'AST', detail: '等待輸入程式碼', error: null };
+            }
+
+            let lastErrorMsg = '';
+
+            // 引擎 1：優先使用 Acorn 解析標準與最新 ES Module / Script 語法
+            if (typeof acorn !== 'undefined') {
+                const acornModes = ['module', 'script'];
+                for (const sourceType of acornModes) {
+                    try {
+                        const ast = acorn.parse(sourceCode, {
+                            ecmaVersion: 'latest',
+                            sourceType,
+                            locations: true,
+                            allowReturnOutsideFunction: true,
+                            allowImportExportEverywhere: true,
+                            allowAwaitOutsideFunction: true,
+                            allowHashBang: true
+                        });
+                        const result = extractTreeFromAST(ast, sourceCode);
+                        return {
+                            ...result,
+                            mode: 'AST',
+                            detail: `Acorn AST (${sourceType})`,
+                            error: null
+                        };
+                    } catch (err) {
+                        lastErrorMsg = err.message;
+                    }
+                }
+            }
+
+            // 引擎 2：使用 Babel Standalone 解析包含 Private Methods (#fn)、Decorators、JSX 或 TypeScript 的語法
+            if (typeof Babel !== 'undefined' && Babel.packages && Babel.packages.parser) {
+                try {
+                    const babelAst = Babel.packages.parser.parse(sourceCode, {
+                        sourceType: 'unambiguous',
+                        allowReturnOutsideFunction: true,
+                        allowAwaitOutsideFunction: true,
+                        errorRecovery: true,
+                        plugins: [
+                            'jsx',
+                            'typescript',
+                            'classProperties',
+                            'classPrivateProperties',
+                            'classPrivateMethods',
+                            'decorators-legacy',
+                            'dynamicImport',
+                            'optionalChaining',
+                            'nullishCoalescingOperator',
+                            'topLevelAwait'
+                        ]
+                    });
+                    const result = extractTreeFromAST(babelAst.program || babelAst, sourceCode);
+                    if (result.flat.length > 0) {
+                        return {
+                            ...result,
+                            mode: 'BABEL',
+                            detail: 'Babel 深度語法樹解析',
+                            error: null
+                        };
+                    }
+                } catch (babelErr) {
+                    lastErrorMsg = babelErr.message;
+                }
+            }
+
+            // 引擎 3：零依賴詞法與大括號深度狀態機 (處理未閉合括號、語法片段或超大檔案)
+            const fallbackResult = lexicalScopeStackParser(sourceCode);
+            return {
+                ...fallbackResult,
+                mode: 'FALLBACK',
+                detail: '詞法大括號狀態機解析',
+                error: lastErrorMsg || '語法尚未閉合'
+            };
+        }
+
+        /**
+         * ============================================================================
+         * 5.5 依據精準字元起訖區間 [start, end] 建構真正的父子巢狀樹狀結構
+         * ============================================================================
+         */
+        function buildContainmentTree(rawFlatItems) {
+            if (!rawFlatItems || rawFlatItems.length === 0) {
+                return { tree: [], flat: [], maxDepth: 0 };
+            }
+
+            // 依 start 升冪排序，若 start 相同則較大範圍 (end 較大) 排在前面作為父節點
+            const sorted = [...rawFlatItems].sort((a, b) => {
+                if (a.start !== b.start) return a.start - b.start;
+                return (b.end ?? b.start) - (a.end ?? a.start);
+            });
+
+            // 重置 children 與 depth
+            sorted.forEach(item => {
+                item.children = [];
+                item.depth = 0;
+            });
+
+            const rootNodes = [];
+            const stack = []; // 儲存目前仍包覆著當前位置的祖先節點
+
+            for (const item of sorted) {
+                // 彈出所有結束位置已小於或等於當前節點起始位置的祖先節點
+                while (stack.length > 0 && stack[stack.length - 1].end <= item.start) {
+                    stack.pop();
+                }
+
+                if (stack.length > 0) {
+                    const parent = stack[stack.length - 1];
+                    item.depth = parent.depth + 1;
+                    parent.children.push(item);
+                } else {
+                    item.depth = 0;
+                    rootNodes.push(item);
+                }
+
+                stack.push(item);
+            }
+
+            let maxDepth = 0;
+            for (const item of sorted) {
+                if (item.depth > maxDepth) maxDepth = item.depth;
+            }
+
+            return { tree: rootNodes, flat: sorted, maxDepth };
+        }
+
+        /**
+         * 從 AST (相容 Acorn 與 Babel ESTree/Babel AST) 萃取所有節點並透過字元區間建構真實父子樹
+         */
+        function extractTreeFromAST(ast, sourceCode) {
+            const collectedItems = [];
+            let idCounter = 1;
+
+            // 格式化完整參數簽名 (e.g. (req, res, next) 或 ({ id, options = {} }))
+            function formatParams(params) {
+                if (!params || params.length === 0) return '()';
+                const names = params.map(p => {
+                    if (!p) return 'arg';
+                    if (p.type === 'Identifier') return p.name;
+                    if (p.type === 'AssignmentPattern' && p.left) {
+                        const leftStr = p.left.type === 'Identifier'
+                            ? p.left.name
+                            : sourceCode.slice(p.left.start, p.left.end);
+                        return `${leftStr} = ...`;
+                    }
+                    if (p.type === 'RestElement' && p.argument) {
+                        return `...${p.argument.name || 'args'}`;
+                    }
+                    if (p.type === 'ObjectPattern') {
+                        const raw = sourceCode.slice(p.start, p.end).replace(/\s+/g, ' ');
+                        return raw.length > 24 ? '{...}' : raw;
+                    }
+                    if (p.type === 'ArrayPattern') {
+                        const raw = sourceCode.slice(p.start, p.end).replace(/\s+/g, ' ');
+                        return raw.length > 20 ? '[...]' : raw;
+                    }
+                    return 'arg';
+                });
+                const joined = names.join(', ');
+                return `(${joined.length > 36 ? joined.slice(0, 34) + '…' : joined})`;
+            }
+
+            // 取得屬性或私有欄位鍵名 (支援 #privateMethod、computed [key]、Identifier、Literal)
+            function getKeyName(keyNode, computed, isPrivate = false) {
+                if (!keyNode) return 'anonymous';
+                if (isPrivate || keyNode.type === 'PrivateName') {
+                    const idName = keyNode.id ? keyNode.id.name : keyNode.name;
+                    return `#${idName || 'private'}`;
+                }
+                if (computed) {
+                    const raw = sourceCode.slice(keyNode.start, keyNode.end).replace(/\s+/g, ' ');
+                    return `[${raw.length > 22 ? raw.slice(0, 20) + '…' : raw}]`;
+                }
+                if (keyNode.type === 'Identifier') return keyNode.name;
+                if (keyNode.type === 'Literal' || keyNode.type === 'StringLiteral' || keyNode.type === 'NumericLiteral') {
+                    return String(keyNode.value);
+                }
+                return sourceCode.slice(keyNode.start, keyNode.end).slice(0, 24) || 'method';
+            }
+
+            // 推斷匿名函式或箭頭函式的語意名稱 (從完整父節點鏈判斷)
+            function inferContextualName(node, parentAstNode, grandParentAstNode) {
+                if (node.id && node.id.name) return node.id.name;
+
+                if (parentAstNode) {
+                    // 1. 變數宣告: const myFunc = () => {}
+                    if (parentAstNode.type === 'VariableDeclarator' && parentAstNode.id) {
+                        if (parentAstNode.id.type === 'Identifier') return parentAstNode.id.name;
+                        return sourceCode.slice(parentAstNode.id.start, parentAstNode.id.end).replace(/\s+/g, ' ');
+                    }
+                    // 2. 賦值表達式: Foo.prototype.bar = function() {} 或 obj.handler = () => {}
+                    if (parentAstNode.type === 'AssignmentExpression' && parentAstNode.left) {
+                        const leftText = sourceCode.slice(parentAstNode.left.start, parentAstNode.left.end).replace(/\s+/g, '');
+                        return leftText.length > 34 ? '…' + leftText.slice(-32) : leftText;
+                    }
+                    // 3. 物件屬性: { onClick: () => {} } 或 { init() {} }
+                    if (parentAstNode.type === 'Property' || parentAstNode.type === 'ObjectProperty' || parentAstNode.type === 'ObjectMethod') {
+                        const keyName = getKeyName(parentAstNode.key, parentAstNode.computed);
+                        if (
+                            grandParentAstNode &&
+                            grandParentAstNode.type === 'ObjectExpression' &&
+                            ['get', 'set', 'value'].includes(keyName)
+                        ) {
+                            return `${keyName} descriptor`;
+                        }
+                        return keyName;
+                    }
+                    // 4. Class 方法與私有方法: class A { fetchData() {} #secret() {} }
+                    if (parentAstNode.type === 'MethodDefinition' || parentAstNode.type === 'ClassMethod' || parentAstNode.type === 'ClassPrivateMethod') {
+                        return getKeyName(parentAstNode.key, parentAstNode.computed, parentAstNode.type === 'ClassPrivateMethod');
+                    }
+                    // 5. Class 屬性箭頭函式: class A { handleClick = () => {} #onTap = () => {} }
+                    if (parentAstNode.type === 'PropertyDefinition' || parentAstNode.type === 'ClassProperty' || parentAstNode.type === 'ClassPrivateProperty') {
+                        return getKeyName(parentAstNode.key, parentAstNode.computed, parentAstNode.type === 'ClassPrivateProperty');
+                    }
+                    // 6. Export default 匿名函式: export default function() {}
+                    if (parentAstNode.type === 'ExportDefaultDeclaration') {
+                        return 'export default';
+                    }
+                    // 7. 立即執行函式 (IIFE): (function() {})() 或 (() => {})()
+                    if (parentAstNode.type === 'CallExpression' && parentAstNode.callee === node) {
+                        return '(IIFE 立即執行)';
+                    }
+                    // 8. 作為回呼函式傳入: arr.map(x => x), .then(res => ...), addEventListener('click', () => {})
+                    if ((parentAstNode.type === 'CallExpression' || parentAstNode.type === 'NewExpression') && Array.isArray(parentAstNode.arguments) && parentAstNode.arguments.includes(node)) {
+                        let calleeName = parentAstNode.type === 'NewExpression' ? 'new Promise' : 'callback';
+                        if (parentAstNode.callee.type === 'Identifier') {
+                            calleeName = parentAstNode.callee.name;
+                        } else if (parentAstNode.callee.type === 'MemberExpression' && parentAstNode.callee.property) {
+                            const propName = parentAstNode.callee.property.name || parentAstNode.callee.property.value || 'method';
+                            calleeName = `.${propName}()`;
+                        }
+                        const firstArg = parentAstNode.arguments[0];
+                        if (firstArg && firstArg !== node && (firstArg.type === 'Literal' || firstArg.type === 'StringLiteral') && typeof firstArg.value === 'string') {
+                            return `${calleeName.replace(/\(\)$/, '')}('${firstArg.value}')`;
+                        }
+                        return calleeName.startsWith('.') ? `callback ${calleeName}` : `callback: ${calleeName}`;
+                    }
+                }
+                return '(anonymous)';
+            }
+
+            // 取得一個 AST 節點的所有直接子 AST 節點，並嚴格依照原始碼出現位置 (node.start) 排序！
+            function getSortedChildNodes(node) {
+                const children = [];
+                for (const key of Object.keys(node)) {
+                    if (key === 'loc' || key === 'start' || key === 'end' || key === 'leadingComments' || key === 'trailingComments' || key === 'innerComments') {
+                        continue;
+                    }
+                    const val = node[key];
+                    if (Array.isArray(val)) {
+                        for (const item of val) {
+                            if (item && typeof item === 'object' && typeof item.type === 'string') {
+                                children.push(item);
+                            }
+                        }
+                    } else if (val && typeof val === 'object' && typeof val.type === 'string') {
+                        children.push(val);
+                    }
+                }
+                children.sort((a, b) => (a.start ?? 0) - (b.start ?? 0));
+                return children;
+            }
+
+            // 遞迴走訪 AST 節點
+            function traverse(node, parentAst, grandParentAst, currentTreeParent, depth) {
+                if (!node || typeof node !== 'object') return;
+
+                let createdTreeNode = null;
+
+                // 0. 包含 $meta function 的物件屬性 / 類別屬性 (例如 backloopRoutingItem: { $meta: function() { ... }, get() {}, set() {} })
+                if (
+                    (node.type === 'Property' || node.type === 'ObjectProperty' || node.type === 'PropertyDefinition' || node.type === 'ClassProperty') &&
+                    node.value &&
+                    node.value.type === 'ObjectExpression' &&
+                    Array.isArray(node.value.properties) &&
+                    node.value.properties.some(prop => {
+                        if (!prop || !prop.key) return false;
+                        const kName = getKeyName(prop.key, prop.computed, false);
+                        if (kName !== '$meta') return false;
+                        if (prop.type === 'ObjectMethod') return true;
+                        const val = prop.value;
+                        return Boolean(val && (val.type === 'FunctionExpression' || val.type === 'ArrowFunctionExpression'));
+                    })
+                ) {
+                    const propName = getKeyName(node.key, node.computed, false);
+                    const line = node.loc ? node.loc.start.line : 1;
+                    const endLine = node.loc ? node.loc.end.line : line;
+
+                    createdTreeNode = {
+                        id: `node_${idCounter++}`,
+                        name: propName,
+                        kind: 'meta-container',
+                        badge: 'obj',
+                        params: '',
+                        isAsync: false,
+                        isGenerator: false,
+                        line,
+                        endLine,
+                        depth,
+                        children: []
+                    };
+                }
+                // 1. Class 宣告或表達式
+                else if (node.type === 'ClassDeclaration' || node.type === 'ClassExpression') {
+                    const className = (node.id && node.id.name) ? node.id.name : '(Anonymous Class)';
+                    const line = node.loc ? node.loc.start.line : 1;
+                    const endLine = node.loc ? node.loc.end.line : line;
+
+                    createdTreeNode = {
+                        id: `node_${idCounter++}`,
+                        name: className,
+                        kind: 'class',
+                        badge: 'class',
+                        params: '',
+                        isAsync: false,
+                        isGenerator: false,
+                        line,
+                        endLine,
+                        depth,
+                        children: []
+                    };
+                }
+                // 2. 各類 Function (宣告、表達式、箭頭函式、Babel ObjectMethod/ClassMethod)
+                else if (
+                    node.type === 'FunctionDeclaration' ||
+                    node.type === 'FunctionExpression' ||
+                    node.type === 'ArrowFunctionExpression' ||
+                    node.type === 'ObjectMethod' ||
+                    node.type === 'ClassMethod' ||
+                    node.type === 'ClassPrivateMethod'
+                ) {
+                    const line = node.loc ? node.loc.start.line : 1;
+                    const endLine = node.loc ? node.loc.end.line : line;
+                    const isDirectMethodNode = node.type === 'ObjectMethod' || node.type === 'ClassMethod' || node.type === 'ClassPrivateMethod';
+                    const name = isDirectMethodNode
+                        ? getKeyName(node.key, node.computed, node.type === 'ClassPrivateMethod')
+                        : inferContextualName(node, parentAst, grandParentAst);
+                    const params = formatParams(node.params);
+
+                    let kind = 'function';
+                    let badge = 'fn';
+
+                    if (isDirectMethodNode || (parentAst && parentAst.type === 'MethodDefinition')) {
+                        const methodHolder = isDirectMethodNode ? node : parentAst;
+                        kind = methodHolder.kind === 'constructor' ? 'constructor' : 'method';
+                        badge = methodHolder.kind === 'constructor' ? 'ctor' :
+                                methodHolder.kind === 'get' ? 'get' :
+                                methodHolder.kind === 'set' ? 'set' :
+                                methodHolder.static ? 'static' : 'method';
+                    } else if (parentAst && parentAst.type === 'Property' && parentAst.method) {
+                        kind = 'method';
+                        badge = 'method';
+                    } else if (node.type === 'ArrowFunctionExpression') {
+                        kind = 'arrow';
+                        badge = '=>';
+                    }
+
+                    if (node.async) {
+                        badge = kind === 'arrow' ? 'async =>' : `async ${badge}`;
+                    }
+                    if (node.generator) {
+                        badge = `${badge}*`;
+                    }
+
+                    createdTreeNode = {
+                        id: `node_${idCounter++}`,
+                        name,
+                        kind,
+                        badge,
+                        params,
+                        isAsync: Boolean(node.async),
+                        isGenerator: Boolean(node.generator),
+                        line,
+                        endLine,
+                        depth,
+                        children: []
+                    };
+                }
+
+                if (createdTreeNode) {
+                    createdTreeNode.start = typeof node.start === 'number' ? node.start : line * 1000;
+                    createdTreeNode.end = typeof node.end === 'number' ? node.end : endLine * 1000 + 999;
+                    collectedItems.push(createdTreeNode);
+                }
+
+                // 嚴格依原始碼出現位置走訪所有子節點
+                const sortedChildren = getSortedChildNodes(node);
+                for (const child of sortedChildren) {
+                    traverse(child, node, parentAst, null, 0);
+                }
+            }
+
+            traverse(ast, null, null, null, 0);
+            const built = buildContainmentTree(collectedItems);
+            // 僅保留內部確實含有 $meta function 子節點的 obj-prop 父節點，避免將一般物件誤列入樹狀圖
+            const filteredItems = collectedItems.filter(item => {
+                if (item.kind !== 'obj-prop') return true;
+                return Array.isArray(item.children) && item.children.some(ch => ch.name === '$meta');
+            });
+            return buildContainmentTree(filteredItems);
+        }
+
+        /**
+         * 零依賴詞法與大括號深度狀態機解析器 (引擎 3：完全不受字串內的 {}、註解或未閉合語法干擾)
+         */
+        function lexicalScopeStackParser(sourceCode) {
+            const collectedItems = [];
+            const stack = []; // { node, braceDepth }
+            let braceDepth = 0;
+            let idCounter = 1;
+
+            function stripStringsAndCommentsPreserveLines(code) {
+                let out = '';
+                let i = 0;
+                const len = code.length;
+                let state = 'CODE';
+
+                while (i < len) {
+                    const ch = code[i];
+                    const next = code[i + 1];
+
+                    if (state === 'CODE') {
+                        if (ch === '/' && next === '/') {
+                            state = 'LINE_COMMENT';
+                            out += '  ';
+                            i += 2;
+                        } else if (ch === '/' && next === '*') {
+                            state = 'BLOCK_COMMENT';
+                            out += '  ';
+                            i += 2;
+                        } else if (ch === "'") {
+                            state = 'SINGLE_STR';
+                            out += "'";
+                            i++;
+                        } else if (ch === '"') {
+                            state = 'DOUBLE_STR';
+                            out += '"';
+                            i++;
+                        } else if (ch === '`') {
+                            state = 'TEMPLATE_STR';
+                            out += '`';
+                            i++;
+                        } else {
+                            out += ch;
+                            i++;
+                        }
+                    } else if (state === 'LINE_COMMENT') {
+                        if (ch === '\n') {
+                            state = 'CODE';
+                            out += '\n';
+                        } else {
+                            out += ' ';
+                        }
+                        i++;
+                    } else if (state === 'BLOCK_COMMENT') {
+                        if (ch === '*' && next === '/') {
+                            state = 'CODE';
+                            out += '  ';
+                            i += 2;
+                        } else {
+                            out += ch === '\n' ? '\n' : ' ';
+                            i++;
+                        }
+                    } else if (state === 'SINGLE_STR') {
+                        if (ch === '\\') {
+                            out += '  ';
+                            i += 2;
+                        } else if (ch === "'") {
+                            state = 'CODE';
+                            out += "'";
+                            i++;
+                        } else {
+                            out += ch === '\n' ? '\n' : ' ';
+                            i++;
+                        }
+                    } else if (state === 'DOUBLE_STR') {
+                        if (ch === '\\') {
+                            out += '  ';
+                            i += 2;
+                        } else if (ch === '"') {
+                            state = 'CODE';
+                            out += '"';
+                            i++;
+                        } else {
+                            out += ch === '\n' ? '\n' : ' ';
+                            i++;
+                        }
+                    } else if (state === 'TEMPLATE_STR') {
+                        if (ch === '\\') {
+                            out += '  ';
+                            i += 2;
+                        } else if (ch === '`') {
+                            state = 'CODE';
+                            out += '`';
+                            i++;
+                        } else {
+                            out += ch === '\n' ? '\n' : ' ';
+                            i++;
+                        }
+                    }
+                }
+                return out;
+            }
+
+            const sanitizedCode = stripStringsAndCommentsPreserveLines(sourceCode);
+            const rawLines = sourceCode.split('\n');
+            const cleanLines = sanitizedCode.split('\n');
+
+            const lineStartOffsets = [];
+            let runningOffset = 0;
+            for (let i = 0; i < rawLines.length; i++) {
+                lineStartOffsets.push(runningOffset);
+                runningOffset += rawLines[i].length + 1;
+            }
+
+            const patterns = [
+                { regex: /^\s*(?:export\s+(?:default\s+)?)?(?:abstract\s+)?class\s+([a-zA-Z0-9_$]+)/, type: 'class' },
+                { regex: /^\s*(?:['"])?([a-zA-Z0-9_$]+)(?:['"])?\s*:\s*\{/, type: 'obj-prop' },
+                { regex: /^\s*(?:export\s+(?:default\s+)?)?(async\s+)?function\s*(\*)?\s*([a-zA-Z0-9_$]+)?\s*(\([^)]*\))/, type: 'fn' },
+                { regex: /^\s*(?:export\s+)?(?:const|let|var)\s+([a-zA-Z0-9_$]+)\s*=\s*(async\s+)?(\([^)]*\)|[a-zA-Z0-9_$]+)\s*=>/, type: 'arrow' },
+                { regex: /^\s*(?:(?:const|let|var)\s+)?([a-zA-Z0-9_$.#]+)\s*=\s*(async\s+)?(?:function\s*(\*)?\s*[a-zA-Z0-9_$]*\s*(\([^)]*\))|(\([^)]*\)|[a-zA-Z0-9_$]+)\s*=>)/, type: 'assign' },
+                { regex: /^\s*(static\s+)?(async\s+)?(get\s+|set\s+)?(#?[a-zA-Z0-9_$]+)\s*(\([^)]*\))\s*\{/, type: 'method' }
+            ];
+
+            cleanLines.forEach((cleanLine, idx) => {
+                const lineNum = idx + 1;
+                const rawLine = rawLines[idx] || '';
+                const lineOffset = lineStartOffsets[idx] || 0;
+
+                while (stack.length > 0 && braceDepth < stack[stack.length - 1].braceDepth) {
+                    const closedItem = stack.pop();
+                    closedItem.node.endLine = Math.max(closedItem.node.line, lineNum - 1);
+                    closedItem.node.end = Math.max(closedItem.node.start + 1, lineOffset - 1);
+                }
+
+                for (const p of patterns) {
+                    const match = cleanLine.match(p.regex);
+                    if (match) {
+                        let name = '(anonymous)';
+                        let badge = 'fn';
+                        let params = '()';
+
+                        if (p.type === 'class') {
+                            name = match[1] || '(Class)';
+                            badge = 'class';
+                            params = '';
+                        } else if (p.type === 'obj-prop') {
+                            name = match[1];
+                            badge = '$meta 節點';
+                            params = '';
+                        } else if (p.type === 'fn') {
+                            name = match[3] || '(anonymous)';
+                            badge = `${match[1] ? 'async ' : ''}fn${match[2] ? '*' : ''}`;
+                            params = match[4] || '()';
+                        } else if (p.type === 'arrow') {
+                            name = match[1];
+                            badge = `${match[2] ? 'async ' : ''}=>`;
+                            params = match[3].startsWith('(') ? match[3] : `(${match[3]})`;
+                        } else if (p.type === 'assign') {
+                            name = match[1];
+                            const isArrow = Boolean(match[5]);
+                            badge = `${match[2] ? 'async ' : ''}${isArrow ? '=>' : 'fn'}${match[3] ? '*' : ''}`;
+                            const rawParam = match[4] || match[5] || '()';
+                            params = rawParam.startsWith('(') ? rawParam : `(${rawParam})`;
+                        } else if (p.type === 'method') {
+                            const methodName = match[4];
+                            if (!['if', 'for', 'while', 'switch', 'catch', 'with', 'else'].includes(methodName)) {
+                                name = methodName;
+                                badge = methodName === 'constructor' ? 'ctor' :
+                                        match[1] ? 'static' :
+                                        match[3] ? match[3].trim() :
+                                        match[2] ? 'async method' : 'method';
+                                params = match[5] || '()';
+                            } else {
+                                break;
+                            }
+                        }
+
+                        const rawParamMatch = rawLine.match(/\([^)]*\)/);
+                        if (rawParamMatch && params !== '') {
+                            params = rawParamMatch[0].length > 36 ? rawParamMatch[0].slice(0, 34) + '…)' : rawParamMatch[0];
+                        }
+
+                        const depth = stack.length;
+
+                        const node = {
+                            id: `lex_${idCounter++}`,
+                            name,
+                            kind: p.type,
+                            badge,
+                            params,
+                            line: lineNum,
+                            endLine: lineNum,
+                            start: lineOffset,
+                            end: lineOffset + rawLine.length,
+                            depth,
+                            children: []
+                        };
+
+                        collectedItems.push(node);
+
+                        if (cleanLine.includes('{')) {
+                            stack.push({ node, braceDepth: braceDepth + 1 });
+                        }
+                        break;
+                    }
+                }
+
+                const openCount = (cleanLine.match(/\{/g) || []).length;
+                const closeCount = (cleanLine.match(/\}/g) || []).length;
+                braceDepth = Math.max(0, braceDepth + openCount - closeCount);
+            });
+
+            while (stack.length > 0) {
+                const item = stack.pop();
+                item.node.endLine = cleanLines.length;
+                item.node.end = sourceCode.length;
+            }
+
+            return buildContainmentTree(collectedItems);
+        }
+
+        /**
+         * ============================================================================
+         * 6. 渲染左側邊欄層級函式樹狀清單 (真實嵌套 DOM 容器、樹狀分支連接線、展開/收合與完整驗證)
+         * ============================================================================
+         */
+        function renderFunctionTree() {
+            const totalCount = appState.flatNodes.length;
+            const rootCount = appState.treeNodes.length;
+            const nestedCount = Math.max(0, totalCount - rootCount);
+            const query = appState.searchQuery.trim().toLowerCase();
+
+            // 更新頂部統計徽章、結構拆解與最大深度
+            els.functionCountBadge.textContent = `共偵測到 ${totalCount} 個節點`;
+            els.maxDepthBadge.textContent = `最大深度: ${totalCount > 0 ? appState.maxDepth + 1 : 0} 層`;
+            els.structureBreakdownBar.innerHTML = `
+                <span>頂層: <strong class="text-gray-200">${rootCount}</strong> • 巢狀子層: <strong class="text-sky-300">${nestedCount}</strong></span>
+                <span class="text-emerald-400 font-semibold">總計: ${totalCount} 項</span>
+            `;
+
+            // 更新解析模式指示燈
+            if (appState.parserType === 'AST') {
+                els.parserModeBadge.innerHTML = `<span class="w-2 h-2 rounded-full bg-emerald-400"></span><span class="text-emerald-300">${appState.parserDetail || 'AST 語法樹解析'}</span>`;
+            } else if (appState.parserType === 'BABEL') {
+                els.parserModeBadge.innerHTML = `<span class="w-2 h-2 rounded-full bg-sky-400"></span><span class="text-sky-300">${appState.parserDetail || 'Babel 深度解析'}</span>`;
+            } else {
+                els.parserModeBadge.innerHTML = `<span class="w-2 h-2 rounded-full bg-amber-400"></span><span class="text-amber-300">${appState.parserDetail || '詞法狀態機解析'}</span>`;
+            }
+
+            els.functionTreeRoot.innerHTML = '';
+
+            if (totalCount === 0) {
+                els.functionTreeRoot.innerHTML = `
+                    <div class="flex flex-col items-center justify-center py-12 px-4 text-center text-vscode-muted">
+                        <svg class="w-10 h-10 mb-2 opacity-40" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M10 20l4-16m4 4l4 4-4 4M6 16l-4-4 4-4"/>
+                        </svg>
+                        <p class="text-xs font-medium text-gray-400">尚未偵測到任何函式或類別</p>
+                        <p class="text-[11px] mt-1">請貼上 JavaScript 程式碼或點擊「載入大型測試 (60+ 函式)」</p>
+                    </div>
+                `;
+                els.listedCountInfo.textContent = '已完整列出 0 / 0 個項目';
+                return;
+            }
+
+            // 遞迴過濾符合搜尋條件的節點 (若子節點符合，父節點也會保留並自動展開)
+            function filterNodes(nodes) {
+                if (!query) return nodes;
+                const matched = [];
+                for (const node of nodes) {
+                    const selfMatch =
+                        node.name.toLowerCase().includes(query) ||
+                        node.badge.toLowerCase().includes(query) ||
+                        `l${node.line}`.includes(query);
+                    const filteredChildren = filterNodes(node.children);
+
+                    if (selfMatch || filteredChildren.length > 0) {
+                        matched.push({
+                            ...node,
+                            isSearchMatch: selfMatch,
+                            children: filteredChildren,
+                            forceExpand: filteredChildren.length > 0
+                        });
+                    }
+                }
+                return matched;
+            }
+
+            const visibleTree = filterNodes(appState.treeNodes);
+            let renderedCount = 0;
+
+            if (visibleTree.length === 0) {
+                els.functionTreeRoot.innerHTML = `
+                    <div class="py-10 px-4 text-center text-xs text-vscode-muted">
+                        找不到符合「<span class="text-sky-400">${escapeHtml(appState.searchQuery)}</span>」的函式
+                    </div>
+                `;
+                els.listedCountInfo.textContent = `篩選顯示 0 / ${totalCount} 個項目`;
+                return;
+            }
+
+            // 依據類型回傳對應的色彩徽章樣式
+            function getBadgeStyle(badge) {
+                if (badge.includes('$meta')) return 'bg-fuchsia-500/20 text-fuchsia-300 border-fuchsia-500/40';
+                if (badge.includes('class')) return 'bg-amber-500/20 text-amber-300 border-amber-500/30';
+                if (badge.includes('async')) return 'bg-purple-500/20 text-purple-300 border-purple-500/30';
+                if (badge.includes('=>')) return 'bg-cyan-500/20 text-cyan-300 border-cyan-500/30';
+                if (badge.includes('ctor') || badge.includes('static')) return 'bg-rose-500/20 text-rose-300 border-rose-500/30';
+                if (badge.includes('method') || badge.includes('get') || badge.includes('set')) return 'bg-emerald-500/20 text-emerald-300 border-emerald-500/30';
+                return 'bg-sky-500/20 text-sky-300 border-sky-500/30';
+            }
+
+            // 遞迴建立真正的嵌套樹狀 DOM 結構
+            function buildNestedTreeDOM(nodes, level, parentContainer) {
+                for (const node of nodes) {
+                    renderedCount++;
+                    const hasChildren = node.children && node.children.length > 0;
+                    const isCollapsed = !node.forceExpand && appState.collapsedIds.has(node.id);
+                    const isSelected = appState.selectedNodeId === node.id;
+
+                    const wrapper = document.createElement('div');
+                    wrapper.className = `tree-node-wrapper ${level > 0 ? 'tree-branch-item' : ''}`;
+
+                    const row = document.createElement('div');
+                    row.className = `tree-node-row group flex items-center justify-between gap-1.5 px-1.5 py-1.5 my-0.5 rounded-md cursor-pointer transition-colors ${
+                        isSelected
+                            ? 'bg-sky-600/30 text-white ring-1 ring-sky-500/60'
+                            : node.isSearchMatch
+                                ? 'bg-amber-500/15 hover:bg-amber-500/25 text-amber-100'
+                                : 'hover:bg-vscode-hover text-gray-300'
+                    }`;
+                    row.dataset.nodeId = node.id;
+                    row.dataset.line = node.line;
+
+                    const leftPart = document.createElement('div');
+                    leftPart.className = 'flex items-center min-w-0 flex-1';
+
+                    const toggleBtn = document.createElement('button');
+                    toggleBtn.type = 'button';
+                    toggleBtn.className = `w-5 h-5 flex items-center justify-center rounded hover:bg-white/15 shrink-0 mr-1 transition ${
+                        hasChildren ? 'text-sky-300 hover:text-white' : 'text-vscode-muted/40 pointer-events-none'
+                    }`;
+                    toggleBtn.innerHTML = hasChildren
+                        ? `<svg class="w-3.5 h-3.5 transform transition-transform duration-150 ${isCollapsed ? '-rotate-90' : 'rotate-0'}" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                               <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M19 9l-7 7-7-7"/>
+                           </svg>`
+                        : `<span class="w-1.5 h-1.5 rounded-full bg-current"></span>`;
+
+                    if (hasChildren) {
+                        toggleBtn.title = isCollapsed ? `展開 ${node.children.length} 個子節點` : '收合子節點';
+                        toggleBtn.addEventListener('click', (e) => {
+                            e.stopPropagation();
+                            if (appState.collapsedIds.has(node.id)) {
+                                appState.collapsedIds.delete(node.id);
+                            } else {
+                                appState.collapsedIds.add(node.id);
+                            }
+                            renderFunctionTree();
+                        });
+                    }
+                    leftPart.appendChild(toggleBtn);
+
+                    const badgeEl = document.createElement('span');
+                    badgeEl.className = `px-1.5 py-0.5 rounded text-[10px] font-mono font-semibold border shrink-0 mr-1.5 ${getBadgeStyle(node.badge)}`;
+                    badgeEl.textContent = node.badge;
+                    leftPart.appendChild(badgeEl);
+
+                    const nameWrapper = document.createElement('div');
+                    nameWrapper.className = 'truncate font-mono text-xs flex items-center min-w-0';
+
+                    const nameSpan = document.createElement('span');
+                    nameSpan.className = `truncate ${isSelected ? 'font-semibold text-white' : 'font-medium text-gray-100 group-hover:text-white'}`;
+                    nameSpan.textContent = node.name;
+                    nameSpan.title = `${node.name}${node.params || ''} (層級 L${level})`;
+                    nameWrapper.appendChild(nameSpan);
+
+                    if (node.params) {
+                        const paramsSpan = document.createElement('span');
+                        paramsSpan.className = 'text-vscode-muted text-[11px] ml-0.5 truncate';
+                        paramsSpan.textContent = node.params;
+                        nameWrapper.appendChild(paramsSpan);
+                    }
+
+                    if (hasChildren) {
+                        const childCountSpan = document.createElement('span');
+                        childCountSpan.className = 'ml-1.5 text-[10px] font-semibold text-sky-300 bg-sky-500/15 border border-sky-500/30 px-1.5 py-0.2 rounded-full shrink-0';
+                        childCountSpan.textContent = `+${node.children.length}`;
+                        childCountSpan.title = `包含 ${node.children.length} 個直接子函式/方法`;
+                        nameWrapper.appendChild(childCountSpan);
+                    }
+
+                    leftPart.appendChild(nameWrapper);
+                    row.appendChild(leftPart);
+
+                    const rightMeta = document.createElement('div');
+                    rightMeta.className = 'flex items-center gap-1 shrink-0';
+
+                    if (level > 0) {
+                        const depthTag = document.createElement('span');
+                        depthTag.className = 'text-[9px] font-mono text-vscode-muted/80 px-1 rounded bg-white/5';
+                        depthTag.textContent = `D${level}`;
+                        depthTag.title = `巢狀深度第 ${level} 層`;
+                        rightMeta.appendChild(depthTag);
+                    }
+
+                    const lineTag = document.createElement('span');
+                    lineTag.className = `text-[11px] font-mono px-1.5 py-0.5 rounded shrink-0 ${
+                        isSelected
+                            ? 'bg-sky-500 text-white font-semibold'
+                            : 'text-vscode-muted group-hover:text-sky-300 bg-vscode-bg/70'
+                    }`;
+                    lineTag.textContent = node.endLine && node.endLine > node.line
+                        ? `L${node.line}-${node.endLine}`
+                        : `L${node.line}`;
+                    lineTag.title = `第 ${node.line} 行至第 ${node.endLine || node.line} 行`;
+                    rightMeta.appendChild(lineTag);
+
+                    row.appendChild(rightMeta);
+
+                    row.addEventListener('click', () => {
+                        appState.selectedNodeId = node.id;
+                        jumpToEditorLine(node.line, node.name, node.badge);
+                        renderFunctionTree();
+
+                        if (window.innerWidth < 1024) {
+                            closeMobileSidebar();
+                        }
+                    });
+
+                    wrapper.appendChild(row);
+
+                    if (hasChildren && !isCollapsed) {
+                        const childrenContainer = document.createElement('div');
+                        childrenContainer.className = 'tree-children';
+                        buildNestedTreeDOM(node.children, level + 1, childrenContainer);
+                        wrapper.appendChild(childrenContainer);
+                    }
+
+                    parentContainer.appendChild(wrapper);
+                }
+            }
+
+            const fragment = document.createDocumentFragment();
+            buildNestedTreeDOM(visibleTree, 0, fragment);
+
+            const endMarker = document.createElement('div');
+            endMarker.className = 'mt-4 pt-3 pb-2 px-2 border-t border-dashed border-vscode-border/80 text-center text-[11px] font-mono text-vscode-muted select-none';
+            endMarker.textContent = query
+                ? `— 篩選樹狀清單結束（顯示 ${renderedCount} / 共 ${totalCount} 個節點，最大深度 ${appState.maxDepth + 1} 層）—`
+                : `— 樹狀清單結束（共渲染 ${renderedCount} / ${totalCount} 個節點，最大深度 ${appState.maxDepth + 1} 層）—`;
+            fragment.appendChild(endMarker);
+
+            els.functionTreeRoot.appendChild(fragment);
+
+            if (query) {
+                els.listedCountInfo.textContent = `篩選顯示 ${renderedCount} / 共 ${totalCount} 個節點`;
+            } else {
+                const collapsedCount = totalCount - renderedCount;
+                els.listedCountInfo.textContent = collapsedCount > 0
+                    ? `展開 ${renderedCount} 項 (${collapsedCount} 項已收合，總計 ${totalCount} 項)`
+                    : `已完整渲染全部 ${totalCount} 個節點 (${appState.maxDepth + 1} 層)`;
+            }
+        }
+
+        /**
+         * ============================================================================
+         * 7. 程式碼渲染、語法高亮與行號跳轉定位
+         * ============================================================================
+         */
+        function escapeHtml(str) {
+            return str
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;');
+        }
+
+        function updateCodeDisplay(newCode, preserveScroll = false) {
+            appState.code = newCode;
+            const prevScrollTop = els.interactiveViewerContainer.scrollTop;
+
+            if (els.codeTextarea.value !== newCode) {
+                els.codeTextarea.value = newCode;
+            }
+
+            const lines = newCode.split('\n');
+            const lineCount = lines.length;
+
+            els.lineCountStat.textContent = `${lineCount} 行`;
+            els.charCountStat.textContent = `${newCode.length.toLocaleString()} 字元`;
+
+            const gutterHtml = Array.from({ length: lineCount }, (_, idx) => {
+                const lineNum = idx + 1;
+                const isHl = appState.highlightedLine === lineNum;
+                return `<div data-gutter-line="${lineNum}" class="px-1 rounded-sm transition-colors ${
+                    isHl ? 'text-sky-400 font-bold bg-sky-500/15' : 'hover:text-gray-300'
+                }">${lineNum}</div>`;
+            }).join('');
+            els.lineNumbersGutter.innerHTML = gutterHtml;
+
+            const overlayHtml = Array.from({ length: lineCount }, (_, idx) => {
+                const lineNum = idx + 1;
+                const isHl = appState.highlightedLine === lineNum;
+                return `<div data-overlay-line="${lineNum}" class="h-[22px] w-full ${isHl ? 'line-highlighted' : ''}"></div>`;
+            }).join('');
+            els.lineHighlightOverlay.innerHTML = overlayHtml;
+
+            if (typeof Prism !== 'undefined' && newCode.length < 350000) {
+                els.highlightedCodeBlock.textContent = newCode;
+                Prism.highlightElement(els.highlightedCodeBlock);
+            } else {
+                els.highlightedCodeBlock.innerHTML = escapeHtml(newCode);
+            }
+
+            if (preserveScroll) {
+                els.interactiveViewerContainer.scrollTop = prevScrollTop;
+            }
+
+            const parseResult = parseJavaScriptFunctions(newCode);
+            appState.treeNodes = parseResult.tree;
+            appState.flatNodes = parseResult.flat;
+            appState.parserType = parseResult.mode;
+            appState.parserDetail = parseResult.detail;
+            appState.maxDepth = parseResult.maxDepth;
+
+            if (parseResult.error && newCode.trim().length > 0 && parseResult.mode === 'FALLBACK') {
+                els.syntaxWarningBanner.classList.remove('hidden');
+                els.syntaxWarningText.textContent = `語法提示 (${parseResult.error}) — 已自動啟用詞法大括號狀態機解析，完整列出 ${parseResult.flat.length} 個函式。`;
+            } else {
+                els.syntaxWarningBanner.classList.add('hidden');
+            }
+
+            renderFunctionTree();
+        }
+
+        function jumpToEditorLine(lineNumber, funcName, badge) {
+            appState.highlightedLine = lineNumber;
+            els.currentJumpInfo.textContent = `已定位: [${badge}] ${funcName} (第 ${lineNumber} 行)`;
+
+            if (appState.editorMode !== 'interactive') {
+                switchEditorMode('interactive');
+            }
+
+            const lineCount = appState.code.split('\n').length;
+            els.lineNumbersGutter.innerHTML = Array.from({ length: lineCount }, (_, idx) => {
+                const ln = idx + 1;
+                const isHl = ln === lineNumber;
+                return `<div data-gutter-line="${ln}" class="px-1 rounded-sm transition-colors ${
+                    isHl ? 'text-sky-400 font-bold bg-sky-500/15' : 'hover:text-gray-300'
+                }">${ln}</div>`;
+            }).join('');
+
+            els.lineHighlightOverlay.innerHTML = Array.from({ length: lineCount }, (_, idx) => {
+                const ln = idx + 1;
+                const isHl = ln === lineNumber;
+                return `<div data-overlay-line="${ln}" class="h-[22px] w-full ${isHl ? 'line-highlighted' : ''}"></div>`;
+            }).join('');
+
+            const lineHeight = 22;
+            const targetTop = Math.max(0, (lineNumber - 1) * lineHeight - els.interactiveViewerContainer.clientHeight * 0.3);
+
+            els.interactiveViewerContainer.scrollTo({
+                top: targetTop,
+                behavior: 'smooth'
+            });
+        }
+
+        /**
+         * ============================================================================
+         * 8. 美化 (Beautify) 與 壓縮 (Minify) 功能
+         * ============================================================================
+         */
+        function beautifyJavaScript() {
+            const currentCode = appState.code;
+            if (!currentCode.trim()) {
+                showToast('請先輸入或貼上 JavaScript 程式碼', 'warning');
+                return;
+            }
+
+            const indentVal = els.indentSelect.value;
+            const options = {
+                indent_size: indentVal === 'tab' ? 1 : Number(indentVal),
+                indent_char: indentVal === 'tab' ? '\t' : ' ',
+                max_preserve_newlines: 2,
+                preserve_newlines: true,
+                keep_array_indentation: false,
+                break_chained_methods: false,
+                indent_scripts: 'normal',
+                brace_style: 'collapse',
+                space_before_conditional: true,
+                unescape_strings: false,
+                jslint_happy: false,
+                end_with_newline: true,
+                wrap_line_length: 0,
+                indent_empty_lines: false
+            };
+
+            try {
+                let formatted = '';
+                if (typeof js_beautify !== 'undefined') {
+                    formatted = js_beautify(currentCode, options);
+                } else {
+                    formatted = currentCode.replace(/;/g, ';\n').replace(/\{/g, ' {\n').replace(/\}/g, '\n}\n');
+                }
+
+                appState.highlightedLine = null;
+                appState.selectedNodeId = null;
+                updateCodeDisplay(formatted, false);
+                showToast(`程式碼已成功美化排版！共解析出 ${appState.flatNodes.length} 個函式`, 'success');
+            } catch (err) {
+                showToast('格式化過程發生錯誤: ' + err.message, 'error');
+            }
+        }
+
+        function minifyJavaScript() {
+            const currentCode = appState.code;
+            if (!currentCode.trim()) {
+                showToast('請先輸入或貼上 JavaScript 程式碼', 'warning');
+                return;
+            }
+
+            try {
+                let minified = currentCode
+                    .replace(/(^|[^:\\])\/\/.*$/gm, '$1')
+                    .replace(/\/\*[\s\S]*?\*\//g, '')
+                    .replace(/\s+/g, ' ')
+                    .replace(/\s*([{};:,=()[\]<>+\-*/?&|!])\s*/g, '$1')
+                    .trim();
+
+                appState.highlightedLine = null;
+                appState.selectedNodeId = null;
+                updateCodeDisplay(minified, false);
+                showToast('程式碼已壓縮完成 (可隨時點擊「美化排版」還原層級檢視)', 'info');
+            } catch (err) {
+                showToast('壓縮過程發生錯誤: ' + err.message, 'error');
+            }
+        }
+
+        /**
+         * ============================================================================
+         * 9. 互動事件、側欄拖動調整寬度與 UI 控制綁定
+         * ============================================================================
+         */
+        function initSidebarResizer() {
+            const STORAGE_KEY = 'js_beautifier_sidebar_width';
+            const DEFAULT_WIDTH = 384; // 對應 Tailwind w-96 (24rem)
+            const MIN_WIDTH = 220;
+
+            function applySidebarWidth(width) {
+                if (window.innerWidth >= 1024) {
+                    const maxWidth = Math.max(MIN_WIDTH, Math.floor(window.innerWidth * 0.65));
+                    const clamped = Math.min(Math.max(width, MIN_WIDTH), maxWidth);
+                    els.sidebarPanel.style.width = `${clamped}px`;
+                    return clamped;
+                } else {
+                    els.sidebarPanel.style.width = '';
+                    return null;
+                }
+            }
+
+            // 載入先前儲存的寬度
+            try {
+                const savedWidth = localStorage.getItem(STORAGE_KEY);
+                if (savedWidth) {
+                    applySidebarWidth(Number(savedWidth));
+                }
+            } catch (e) {}
+
+            let isResizing = false;
+
+            els.sidebarResizer.addEventListener('mousedown', (e) => {
+                if (window.innerWidth < 1024) return;
+                isResizing = true;
+                els.sidebarResizer.classList.add('resizing');
+                document.body.classList.add('is-resizing');
+                e.preventDefault();
+            });
+
+            document.addEventListener('mousemove', (e) => {
+                if (!isResizing) return;
+                const applied = applySidebarWidth(e.clientX);
+                if (applied) {
+                    try {
+                        localStorage.setItem(STORAGE_KEY, String(applied));
+                    } catch (err) {}
+                }
+            });
+
+            document.addEventListener('mouseup', () => {
+                if (!isResizing) return;
+                isResizing = false;
+                els.sidebarResizer.classList.remove('resizing');
+                document.body.classList.remove('is-resizing');
+            });
+
+            // 雙擊分隔線重置為預設寬度
+            els.sidebarResizer.addEventListener('dblclick', () => {
+                if (window.innerWidth < 1024) return;
+                const applied = applySidebarWidth(DEFAULT_WIDTH);
+                try {
+                    localStorage.setItem(STORAGE_KEY, String(applied));
+                } catch (err) {}
+                showToast('已重置側欄為預設寬度', 'info');
+            });
+
+            // 視窗縮放時確保側欄寬度與 RWD 狀態同步
+            window.addEventListener('resize', () => {
+                if (window.innerWidth < 1024) {
+                    els.sidebarPanel.style.width = '';
+                } else {
+                    try {
+                        const saved = localStorage.getItem(STORAGE_KEY);
+                        if (saved) applySidebarWidth(Number(saved));
+                    } catch (err) {}
+                }
+            });
+        }
+
+        function switchEditorMode(mode) {
+            appState.editorMode = mode;
+            if (mode === 'interactive') {
+                els.interactiveViewerContainer.classList.remove('hidden');
+                els.rawEditorContainer.classList.add('hidden');
+                els.modeSplitBtn.className = 'px-2.5 py-1 rounded-md text-xs font-medium bg-vscode-active text-white shadow-sm transition cursor-pointer';
+                els.modeRawBtn.className = 'px-2.5 py-1 rounded-md text-xs font-medium text-vscode-muted hover:text-gray-200 transition cursor-pointer';
+                els.floatingEditText.textContent = '編輯原始碼';
+            } else {
+                els.interactiveViewerContainer.classList.add('hidden');
+                els.rawEditorContainer.classList.remove('hidden');
+                els.modeRawBtn.className = 'px-2.5 py-1 rounded-md text-xs font-medium bg-vscode-active text-white shadow-sm transition cursor-pointer';
+                els.modeSplitBtn.className = 'px-2.5 py-1 rounded-md text-xs font-medium text-vscode-muted hover:text-gray-200 transition cursor-pointer';
+                els.floatingEditText.textContent = '完成並檢視高亮';
+                els.codeTextarea.focus();
+            }
+        }
+
+        function openMobileSidebar() {
+            els.sidebarPanel.classList.remove('-translate-x-full');
+            els.sidebarBackdrop.classList.remove('hidden');
+        }
+
+        function closeMobileSidebar() {
+            els.sidebarPanel.classList.add('-translate-x-full');
+            els.sidebarBackdrop.classList.add('hidden');
+        }
+
+        // 綁定按鈕事件
+        els.beautifyBtn.addEventListener('click', beautifyJavaScript);
+        els.minifyBtn.addEventListener('click', minifyJavaScript);
+
+        els.sampleBtn.addEventListener('click', () => {
+            appState.collapsedIds.clear();
+            appState.highlightedLine = null;
+            appState.selectedNodeId = null;
+            els.currentJumpInfo.textContent = '';
+            updateCodeDisplay(SAMPLE_JS_CODE, false);
+            showToast(`已載入大型巢狀測試範例！完整列出 ${appState.flatNodes.length} 個函式`, 'success');
+        });
+
+        els.fileUploadInput.addEventListener('change', (e) => {
+            const file = e.target.files && e.target.files[0];
+            if (!file) return;
+            const reader = new FileReader();
+            reader.onload = (evt) => {
+                const content = String(evt.target.result || '');
+                appState.collapsedIds.clear();
+                appState.highlightedLine = null;
+                appState.selectedNodeId = null;
+                els.currentJumpInfo.textContent = `檔案: ${file.name}`;
+                updateCodeDisplay(content, false);
+                showToast(`已載入「${file.name}」，解析出 ${appState.flatNodes.length} 個函式`, 'success');
+            };
+            reader.readAsText(file);
+            e.target.value = '';
+        });
+
+        els.copyBtn.addEventListener('click', () => {
+            if (!appState.code) {
+                showToast('目前沒有可複製的程式碼', 'warning');
+                return;
+            }
+            const tempArea = document.createElement('textarea');
+            tempArea.value = appState.code;
+            tempArea.style.position = 'fixed';
+            tempArea.style.opacity = '0';
+            document.body.appendChild(tempArea);
+            tempArea.select();
+            try {
+                document.execCommand('copy');
+                showToast('已複製全部程式碼至剪貼簿', 'success');
+            } catch (e) {
+                showToast('複製失敗，請手動選取複製', 'error');
+            }
+            document.body.removeChild(tempArea);
+        });
+
+        els.clearBtn.addEventListener('click', () => {
+            appState.collapsedIds.clear();
+            appState.highlightedLine = null;
+            appState.selectedNodeId = null;
+            els.currentJumpInfo.textContent = '';
+            updateCodeDisplay('', false);
+            switchEditorMode('raw');
+            showToast('已清空編輯器與函式清單', 'info');
+        });
+
+        els.modeSplitBtn.addEventListener('click', () => switchEditorMode('interactive'));
+        els.modeRawBtn.addEventListener('click', () => switchEditorMode('raw'));
+        els.floatingEditToggle.addEventListener('click', () => {
+            switchEditorMode(appState.editorMode === 'interactive' ? 'raw' : 'interactive');
+        });
+
+        els.highlightedCodePre.addEventListener('dblclick', () => {
+            switchEditorMode('raw');
+            showToast('已進入編輯模式，修改後將即時更新左側函式樹', 'info');
+        });
+
+        let inputDebounceTimer = null;
+        els.codeTextarea.addEventListener('input', (e) => {
+            const val = e.target.value;
+            clearTimeout(inputDebounceTimer);
+            inputDebounceTimer = setTimeout(() => {
+                updateCodeDisplay(val, true);
+            }, 180);
+        });
+
+        els.codeTextarea.addEventListener('keydown', (e) => {
+            if (e.key === 'Tab') {
+                e.preventDefault();
+                const start = els.codeTextarea.selectionStart;
+                const end = els.codeTextarea.selectionEnd;
+                const indentStr = els.indentSelect.value === 'tab' ? '\t' : ' '.repeat(Number(els.indentSelect.value));
+                els.codeTextarea.value = els.codeTextarea.value.substring(0, start) + indentStr + els.codeTextarea.value.substring(end);
+                els.codeTextarea.selectionStart = els.codeTextarea.selectionEnd = start + indentStr.length;
+                updateCodeDisplay(els.codeTextarea.value, true);
+            }
+        });
+
+        els.treeSearchInput.addEventListener('input', (e) => {
+            appState.searchQuery = e.target.value;
+            if (appState.searchQuery) {
+                els.clearSearchBtn.classList.remove('hidden');
+            } else {
+                els.clearSearchBtn.classList.add('hidden');
+            }
+            renderFunctionTree();
+        });
+
+        els.clearSearchBtn.addEventListener('click', () => {
+            appState.searchQuery = '';
+            els.treeSearchInput.value = '';
+            els.clearSearchBtn.classList.add('hidden');
+            renderFunctionTree();
+        });
+
+        els.expandAllBtn.addEventListener('click', () => {
+            appState.collapsedIds.clear();
+            renderFunctionTree();
+            showToast(`已展開全部 ${appState.flatNodes.length} 個函式節點`, 'info');
+        });
+
+        els.collapseAllBtn.addEventListener('click', () => {
+            appState.flatNodes.forEach(node => {
+                if (node.children && node.children.length > 0) {
+                    appState.collapsedIds.add(node.id);
+                }
+            });
+            renderFunctionTree();
+            showToast('已收合所有父層級節點', 'info');
+        });
+
+        if (els.scrollTreeTopBtn) {
+            els.scrollTreeTopBtn.addEventListener('click', () => {
+                els.treeScrollContainer.scrollTo({
+                    top: 0,
+                    behavior: 'smooth'
+                });
+            });
+        }
+
+        els.scrollTreeBottomBtn.addEventListener('click', () => {
+            els.treeScrollContainer.scrollTo({
+                top: els.treeScrollContainer.scrollHeight,
+                behavior: 'smooth'
+            });
+        });
+
+        els.toggleSidebarBtn.addEventListener('click', openMobileSidebar);
+        els.sidebarBackdrop.addEventListener('click', closeMobileSidebar);
+        els.dismissWarningBtn.addEventListener('click', () => els.syntaxWarningBanner.classList.add('hidden'));
+
+        // 初始化側欄拖動調整與載入多層巢狀範例程式碼
+        window.addEventListener('DOMContentLoaded', () => {
+            initSidebarResizer();
+            updateCodeDisplay(SAMPLE_JS_CODE, false);
+        });
+    </script>
+</body>
+</html>
+javascript美化_02-v2.html
+目前顯示的是「javascript美化_02-v2.html」。
